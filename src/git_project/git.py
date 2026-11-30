@@ -610,14 +610,26 @@ class Git:
         # Plain git writes a path relative to the worktree's gitdir.
         return str((worktree_gitdir / commondir).resolve())
 
+    def _worktree_paths(self):
+        """Yield the name and resolved path of each worktree, skipping a
+        broken one."""
+        for name in self._repo.list_worktrees():
+            # A broken worktree must not stop a command run from another.
+            try:
+                path = self._repo.lookup_worktree(name).path
+            except (pygit2.GitError, OSError):
+                continue
+            # An empty gitdir file reads as ".", which resolves to the cwd.
+            if not os.path.isabs(path):
+                continue
+            yield name, Path(path).resolve()
+
     def get_current_worktree(self):
         """Return the name of the current worktree or None if we are not in a
         worktree."""
         cwd = Path.cwd().resolve()
         # See if this is a worktree.
-        for name in self._repo.list_worktrees():
-            worktree = self._repo.lookup_worktree(name)
-            path = Path(worktree.path).resolve()
+        for name, path in self._worktree_paths():
             if path == cwd or cwd.is_relative_to(path):
                 return name
 
@@ -628,9 +640,7 @@ class Git:
         cwd = Path.cwd().resolve()
 
         # See if this is a worktree.
-        for name in self._repo.list_worktrees():
-            worktree = self._repo.lookup_worktree(name)
-            path = Path(worktree.path).resolve()
+        for _name, path in self._worktree_paths():
             if path == cwd or cwd.is_relative_to(path):
                 return str(path)
 

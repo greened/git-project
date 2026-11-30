@@ -2203,6 +2203,46 @@ def test_git_worktree_get_current_worktree(reset_directory, local_repository):
     assert wtgit.get_current_worktree() == "test-wt"
 
 
+@pytest.mark.parametrize("breakage", ["unreadable", "empty"])
+def test_git_worktree_lookup_skips_broken_worktree(
+    reset_directory, local_repository, tmp_path, breakage
+):
+    os.chdir(local_repository.path)
+
+    git = git_project.Git()
+
+    commit, _ref = git._repo.resolve_refish("HEAD")
+    for name in ("broken", "test-wt"):
+        git._repo.branches.create(f"user/{name}", commit)
+        git.add_worktree(
+            name,
+            str(tmp_path / name),
+            f"user/{name}",
+        )
+
+    gitdir_file = (
+        Path(local_repository.path) / "worktrees" / "broken" / "gitdir"
+    )
+    if breakage == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root can read a file with mode 0")
+        gitdir_file.chmod(0)
+    else:
+        gitdir_file.write_text("")
+
+    worktree_checkout_path = (tmp_path / "test-wt").resolve()
+    try:
+        os.chdir(worktree_checkout_path)
+        wtgit = git_project.Git()
+        # `list_worktrees` returns entries in filesystem order, so check
+        # the skip directly too.
+        assert "broken" not in dict(wtgit._worktree_paths())
+        assert wtgit.get_current_worktree() == "test-wt"
+        assert Path(wtgit.get_working_copy_root()) == worktree_checkout_path
+    finally:
+        gitdir_file.chmod(0o644)
+
+
 def test_git_get_remote_url(
     reset_directory, local_repository, remote_repository
 ):
