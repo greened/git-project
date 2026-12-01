@@ -31,6 +31,16 @@ ChangeLog
 `Unreleased`_
 -------------
 
+`0.1.5`_ - 2026-12-01
+---------------------
+Added
+.....
+- ``Git.get_remote_refnames`` returns the refnames a remote has, without HEAD, and raises ``GitProjectError`` if the remote cannot be reached.
+
+Fixed
+.....
+- A command run from a worktree no longer fails, or takes the wrong worktree for the current one, when another worktree's ``gitdir`` file is unreadable or empty.
+
 `0.1.4`_ - 2026-11-20
 ---------------------
 Fixed
@@ -342,7 +352,8 @@ Fixed
   ``git_project``. No declared environment supplied Sphinx either, so a
   ``docs`` environment with Sphinx is now declared.
 
-.. _Unreleased: https://github.com/greened/git-project/compare/v0.1.4...HEAD
+.. _Unreleased: https://github.com/greened/git-project/compare/v0.1.5...HEAD
+.. _0.1.5: https://github.com/greened/git-project/compare/v0.1.4...v0.1.5
 .. _0.1.4: https://github.com/greened/git-project/compare/v0.1.3...v0.1.4
 .. _0.1.3: https://github.com/greened/git-project/compare/v0.1.2...v0.1.3
 .. _0.1.2: https://github.com/greened/git-project/compare/v0.1.1...v0.1.2
