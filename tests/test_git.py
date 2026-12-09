@@ -144,6 +144,54 @@ def test_git_reinit_outside_repository_detaches(
     _ = git.config
 
 
+@pytest.fixture
+def reftable_repository(tmp_path_factory):
+    """A repository libgit2 cannot open, since it uses reftable refs."""
+    path = tmp_path_factory.mktemp("reftable")
+    result = subprocess.run(
+        ["git", "init", "-q", "--ref-format=reftable", str(path)],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        pytest.skip("git cannot create a reftable repository")
+    try:
+        pygit2.Repository(str(path))
+    except pygit2.GitError:
+        return path
+    pytest.skip("libgit2 opens a reftable repository")
+
+
+def test_git_unopenable_repository_reports_it(
+    reset_directory, reftable_repository
+):
+    os.chdir(reftable_repository)
+
+    with pytest.raises(git_project.GitProjectError) as exc:
+        git_project.Git()
+
+    assert "Cannot open the git repository" in str(exc.value)
+    assert str(reftable_repository) in str(exc.value)
+
+
+def test_git_reinit_unopenable_repository_detaches(
+    reset_directory, local_repository, reftable_repository
+):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+
+    with pytest.raises(git_project.GitProjectError):
+        git.reinit(reftable_repository)
+
+    # Staying attached would answer for the repository we just left.
+    assert not git.has_repo()
+    with pytest.raises(git_project.GitProjectError) as exc:
+        _ = git.config
+
+    # A repository is there, so saying there is none would mislead.
+    assert "Cannot open the git repository" in str(exc.value)
+
+
 def test_git_config(reset_directory, local_repository):
     def check_lines(
         section, key, value, section_present=True, key_present=True

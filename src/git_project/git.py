@@ -487,12 +487,25 @@ class Git:
         searched and leave the repository empty.  has_repo then answers False,
         and each repository accessor raises an error that names the path.
 
+        If libgit2 cannot open the repository it finds, detach and raise
+        GitProjectError. Each accessor then raises that same error.
+
         """
         self._search_path = Path(gitdir).resolve()
+        self._open_error: str | None = None
         repo_path = pygit2.discover_repository(self._search_path)
         self._repository: pygit2.Repository | None
         if repo_path:
-            self._repository = pygit2.Repository(repo_path)
+            try:
+                repository = pygit2.Repository(repo_path)
+            except pygit2.GitError as error:
+                # libgit2 rejects a format it lacks, such as reftable refs.
+                # Detach, so this Git does not keep a previous repository.
+                self._repository = None
+                self._config = None
+                self._open_error = f"Cannot open the git repository: {error}"
+                raise GitProjectError(self._open_error) from None
+            self._repository = repository
             self._config: Git.Config | None = self.Config(
                 self, self._repository.config
             )
@@ -503,6 +516,8 @@ class Git:
 
     def _no_repository_error(self):
         """Return the error to raise when there is no repository."""
+        if self._open_error is not None:
+            return GitProjectError(self._open_error)
         return GitProjectError(
             f"No git repository at {self._search_path} or any parent"
         )
