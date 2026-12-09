@@ -42,7 +42,7 @@ Installation
    pip install git-project
    pip install git-project-core-plugins
 
-git-project needs Python 3.10 or later.
+git-project needs Python 3.10 or later and git 2.24 or later.
 
 Overview
 ========

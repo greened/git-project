@@ -569,6 +569,106 @@ def test_git_is_strict_ancestor(reset_directory, local_repository):
     assert not git.is_strict_ancestor("HEAD", "HEAD")
 
 
+def test_git_fork_point_after_upstream_rewrite(reset_directory, tmp_path):
+    repo = pygit2.init_repository(str(tmp_path / "repo"))
+    base = create_commit(repo, "refs/heads/master", [], "Base")
+    old = create_commit(repo, "refs/heads/master", [base], "Old")
+    create_commit(repo, "refs/heads/topic", [old], "Topic")
+    # Rewrite master so Old is only in its reflog.
+    new = create_commit(repo, None, [base], "New")
+    repo.references["refs/heads/master"].set_target(new, "rewrite")
+    os.chdir(repo.workdir)
+
+    git = git_project.Git()
+
+    assert git.fork_point("master", "topic") == str(old)
+    assert git.fork_point("refs/heads/master", "topic") == str(old)
+
+
+def test_git_fork_point_bad_target(reset_directory, tmp_path):
+    repo = pygit2.init_repository(str(tmp_path / "repo"))
+    base = create_commit(repo, "refs/heads/master", [], "Base")
+    create_commit(repo, "refs/heads/topic", [base], "Topic")
+    os.chdir(repo.workdir)
+
+    git = git_project.Git()
+
+    with pytest.raises(
+        git_project.GitProjectError, match=r"fork point.*: .*No such ref"
+    ):
+        git.fork_point("bogus", "topic")
+
+
+def test_git_fork_point_oid_target(reset_directory, tmp_path):
+    repo = pygit2.init_repository(str(tmp_path / "repo"))
+    base = create_commit(repo, "refs/heads/master", [], "Base")
+    create_commit(repo, "refs/heads/topic", [base], "Topic")
+    os.chdir(repo.workdir)
+
+    git = git_project.Git()
+
+    # An oid has no reflog to search.
+    with pytest.raises(
+        git_project.GitProjectError, match=r"fork point.*: .*No such ref"
+    ):
+        git.fork_point(str(base), "topic")
+
+
+def test_git_fork_point_not_in_reflog(reset_directory, tmp_path):
+    repo = pygit2.init_repository(str(tmp_path / "repo"))
+    base = create_commit(repo, None, [], "Base")
+    create_commit(repo, "refs/heads/master", [base], "Master")
+    create_commit(repo, "refs/heads/topic", [base], "Topic")
+    os.chdir(repo.workdir)
+
+    git = git_project.Git()
+
+    # Base is the merge base, but master never pointed at it.
+    assert git.fork_point("master", "topic") is None
+
+
+def test_git_fork_point_ambiguous_target(reset_directory, tmp_path):
+    repo = pygit2.init_repository(str(tmp_path / "repo"))
+    base = create_commit(repo, "refs/heads/master", [], "Base")
+    create_commit(repo, "refs/heads/topic", [base], "Topic")
+    repo.references.create("refs/tags/master", base)
+    os.chdir(repo.workdir)
+
+    git = git_project.Git()
+
+    with pytest.raises(
+        git_project.GitProjectError, match=r"fork point.*: .*Ambiguous refname"
+    ):
+        git.fork_point("master", "topic")
+
+
+@pytest.mark.parametrize(
+    "error, message",
+    [
+        (
+            subprocess.TimeoutExpired(["git"], 1),
+            r"fork point.*timed out after",
+        ),
+        (OSError("no git"), r"fork point.*cannot run git"),
+    ],
+)
+def test_git_fork_point_git_fails_to_run(
+    reset_directory, tmp_path, monkeypatch, error, message
+):
+    repo = pygit2.init_repository(str(tmp_path / "repo"))
+    base = create_commit(repo, "refs/heads/master", [], "Base")
+    create_commit(repo, "refs/heads/topic", [base], "Topic")
+    os.chdir(repo.workdir)
+
+    def run_git_cli(self, command, *args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(git_project.Git, "_run_git_cli", run_git_cli)
+
+    with pytest.raises(git_project.GitProjectError, match=message):
+        git_project.Git().fork_point("master", "topic")
+
+
 def test_git_refname_to_branch_name(reset_directory, local_repository):
     os.chdir(local_repository.path)
 

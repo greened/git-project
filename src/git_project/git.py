@@ -733,6 +733,45 @@ class Git:
         descendant_oid = self._repo.revparse_single(descendant).id
         return self._repo.descendant_of(descendant_oid, committish_oid)
 
+    def fork_point(self, target, branch):
+        """Return the commit id, a hex string, where branch forked from
+        target as git merge-base --fork-point finds it in target's reflog.
+        Return None if it finds none. Target must be a ref name, since the
+        search reads its reflog. Raise GitProjectError if target is a
+        commit id or a bad or ambiguous name, or if git cannot run, fails
+        or times out.
+
+        """
+        # libgit2 has no fork-point search. Plain merge-base is not tried,
+        # so a caller knows which one answered.
+        command = [
+            "git",
+            "--git-dir",
+            self._repo.path,
+            "merge-base",
+            "--fork-point",
+            "--end-of-options",
+            target,
+            branch,
+        ]
+        failure = f"cannot find the fork point of {branch} from {target}"
+        try:
+            result = self._run_git_cli(
+                command, self.LOCAL_TIMEOUT, capture_stderr=True
+            )
+        except subprocess.TimeoutExpired:
+            raise GitProjectError(
+                f"{failure}: timed out after {self.LOCAL_TIMEOUT} seconds"
+            ) from None
+        except OSError:
+            raise GitProjectError(f"{failure}: cannot run git") from None
+        oid = result.stdout.strip()
+        if result.returncode == 1 and not oid:
+            return None
+        if result.returncode != 0:
+            raise GitProjectError(f"{failure}: {self._error_detail(result)}")
+        return oid
+
     # Operations on remotes
 
     def get_remote_url(self, remote):
@@ -1364,6 +1403,8 @@ class Git:
 
     # A remote call through the git CLI gives up after this many seconds.
     REMOTE_TIMEOUT = 60
+    # A local git call through _run_git_cli gives up after this many seconds.
+    LOCAL_TIMEOUT = 60
     # A clone or fetch moves the history, so it gets longer. The ssh
     # keepalive catches a dead link, so this only backs it up.
     TRANSFER_TIMEOUT = 6 * 60 * 60
@@ -1516,18 +1557,25 @@ class Git:
         except OSError:
             raise GitProjectError(f"{failure}: cannot run git") from None
         if result.returncode != 0:
-            # One printable line of bounded length.
-            lines = (
-                "".join(c for c in line if c.isprintable()).strip()
-                for line in (result.stderr or "").splitlines()
-            )
-            detail = " ".join(line for line in lines if line)
-            if len(detail) > 500:
-                detail = detail[:497] + "..."
-            if not detail:
-                detail = f"git exited with code {result.returncode}"
-            raise GitProjectError(f"{failure}: {detail}")
+            raise GitProjectError(f"{failure}: {self._error_detail(result)}")
         return result
+
+    @staticmethod
+    def _error_detail(result):
+        """Return git's stderr in result as one printable line of bounded
+        length, or the exit code if stderr is empty.
+
+        """
+        lines = (
+            "".join(c for c in line if c.isprintable()).strip()
+            for line in (result.stderr or "").splitlines()
+        )
+        detail = " ".join(line for line in lines if line)
+        if len(detail) > 500:
+            detail = detail[:497] + "..."
+        if not detail:
+            detail = f"git exited with code {result.returncode}"
+        return detail
 
     def _run_remote_git(self, args):
         """Run the git CLI with args on this repository and return the
