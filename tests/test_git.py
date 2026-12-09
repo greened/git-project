@@ -2756,6 +2756,213 @@ def test_git_worktree_lookup_skips_broken_worktree(
         gitdir_file.chmod(0o644)
 
 
+def test_git_get_worktree_entries(reset_directory, local_repository, tmp_path):
+    os.chdir(local_repository.path)
+
+    git = git_project.Git()
+
+    commit, _ref = git._repo.resolve_refish("HEAD")
+    names = ("branch", "detached", "gone", "locked", "reason")
+    for name in names:
+        git._repo.branches.create(f"user/{name}", commit)
+        git.add_worktree(name, str(tmp_path / name), f"user/{name}")
+    subprocess.run(
+        ["git", "-C", str(tmp_path / "detached"), "checkout", "--detach"],
+        check=True,
+        capture_output=True,
+    )
+    for lock in (
+        ["git", "worktree", "lock", str(tmp_path / "locked")],
+        [
+            "git",
+            "worktree",
+            "lock",
+            "--reason",
+            "a\nb",
+            str(tmp_path / "reason"),
+        ],
+    ):
+        subprocess.run(lock, check=True, capture_output=True)
+    shutil.rmtree(tmp_path / "gone")
+
+    main, *linked = git.get_worktree_entries()
+
+    assert main.path == Path(local_repository.workdir).resolve()
+    assert main.refname == git._repo.head.name
+    assert not main.bare
+    entries = {entry.path: entry for entry in linked}
+    assert set(entries) == {(tmp_path / name).resolve() for name in names}
+
+    branch = entries[(tmp_path / "branch").resolve()]
+    assert branch.refname == "refs/heads/user/branch"
+    assert branch.head == str(commit.id)
+    assert not branch.bare
+    assert not branch.locked
+    assert not branch.prunable
+
+    detached = entries[(tmp_path / "detached").resolve()]
+    assert detached.refname is None
+    assert detached.head == str(commit.id)
+    assert not detached.locked
+    assert not detached.prunable
+
+    gone = entries[(tmp_path / "gone").resolve()]
+    assert gone.refname == "refs/heads/user/gone"
+    assert gone.prunable
+    assert not gone.locked
+
+    for name in ("locked", "reason"):
+        entry = entries[(tmp_path / name).resolve()]
+        assert entry.locked
+        assert not entry.prunable
+
+
+@pytest.mark.parametrize("breakage", ["unreadable", "empty"])
+def test_git_get_worktree_entries_tolerates_broken_worktree(
+    reset_directory, local_repository, tmp_path, breakage
+):
+    # git omits the broken worktree itself.
+    os.chdir(local_repository.path)
+
+    git = git_project.Git()
+
+    commit, _ref = git._repo.resolve_refish("HEAD")
+    for name in ("broken", "test-wt"):
+        git._repo.branches.create(f"user/{name}", commit)
+        git.add_worktree(name, str(tmp_path / name), f"user/{name}")
+
+    gitdir_file = (
+        Path(local_repository.path) / "worktrees" / "broken" / "gitdir"
+    )
+    if breakage == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root can read a file with mode 0")
+        gitdir_file.chmod(0)
+    else:
+        gitdir_file.write_text("")
+
+    try:
+        os.chdir(tmp_path / "test-wt")
+        paths = [
+            entry.path for entry in git_project.Git().get_worktree_entries()
+        ]
+        assert paths[1:] == [(tmp_path / "test-wt").resolve()]
+    finally:
+        gitdir_file.chmod(0o644)
+
+
+def test_git_get_worktree_entries_orphan(
+    reset_directory, local_repository, tmp_path
+):
+    os.chdir(local_repository.path)
+
+    git = git_project.Git()
+
+    subprocess.run(
+        [
+            "git",
+            "worktree",
+            "add",
+            "--orphan",
+            "-b",
+            "user/orphan",
+            str(tmp_path / "orphan"),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    _main, orphan = git.get_worktree_entries()
+
+    assert orphan.path == (tmp_path / "orphan").resolve()
+    assert orphan.refname == "refs/heads/user/orphan"
+    assert orphan.head is None
+
+
+def test_git_get_worktree_entries_bare(bare_git, remote_repository):
+    (entry,) = bare_git.get_worktree_entries()
+
+    assert entry.path == Path(remote_repository.path).resolve()
+    assert entry.bare
+    assert entry.refname is None
+    assert entry.head is None
+
+
+def test_git_get_worktree_entries_ignores_repository_env(
+    reset_directory, local_repository, remote_repository, monkeypatch
+):
+    os.chdir(local_repository.path)
+
+    git = git_project.Git()
+
+    monkeypatch.setenv("GIT_COMMON_DIR", remote_repository.path)
+    monkeypatch.setenv("GIT_DIR", remote_repository.path)
+
+    (main,) = git.get_worktree_entries()
+
+    assert main.path == Path(local_repository.workdir).resolve()
+    assert not main.bare
+
+
+def test_git_parse_worktree_entries():
+    zero = "0" * 40
+    output = (
+        b"worktree /bare\0bare\0\0"
+        + f"worktree /orphan\0HEAD {zero}\0branch refs/heads/o\0\0".encode()
+    )
+
+    entries = git_project.Git._parse_worktree_entries(output)
+
+    assert entries == [
+        git_project.Git.WorktreeEntry(
+            path=Path("/bare").resolve(),
+            refname=None,
+            head=None,
+            bare=True,
+            locked=False,
+            prunable=False,
+        ),
+        git_project.Git.WorktreeEntry(
+            path=Path("/orphan").resolve(),
+            refname="refs/heads/o",
+            head=None,
+            bare=False,
+            locked=False,
+            prunable=False,
+        ),
+    ]
+
+
+def test_git_parse_worktree_entries_skips_record_without_path():
+    output = (
+        b"HEAD 1234\0detached\0\0"
+        b"worktree relative\0bare\0\0"
+        b"worktree /wt\0HEAD 1234\0branch refs/heads/b\0locked why\nnot\0\0"
+        b"worktree /l\0HEAD 1234\0branch refs/heads/l\0locked\0\0"
+    )
+
+    entries = git_project.Git._parse_worktree_entries(output)
+
+    assert entries == [
+        git_project.Git.WorktreeEntry(
+            path=Path("/wt").resolve(),
+            refname="refs/heads/b",
+            head="1234",
+            bare=False,
+            locked=True,
+            prunable=False,
+        ),
+        git_project.Git.WorktreeEntry(
+            path=Path("/l").resolve(),
+            refname="refs/heads/l",
+            head="1234",
+            bare=False,
+            locked=True,
+            prunable=False,
+        ),
+    ]
+
+
 def test_git_get_remote_url(
     reset_directory, local_repository, remote_repository
 ):

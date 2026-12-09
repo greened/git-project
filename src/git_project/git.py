@@ -32,6 +32,7 @@ import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
+from typing import NamedTuple
 
 import progressbar
 import pygit2
@@ -752,6 +753,92 @@ class Git:
         # We didn't find a matching worktree or a gitdir relative to the current
         # path.  Gibe up.
         return None
+
+    class WorktreeEntry(NamedTuple):
+        """A worktree as ``git worktree list`` reports it.
+
+        path: The resolved path of the worktree, or of a bare repository.
+
+        refname: The refname of the checked-out branch, or None when HEAD is
+        detached or the repository is bare.
+
+        head: The oid HEAD points to, or None when the repository is bare or
+        the branch has no commits.
+
+        bare, locked, prunable: Whether git reports the entry so.
+
+        """
+
+        path: Path
+        refname: str | None
+        head: str | None
+        bare: bool
+        locked: bool
+        prunable: bool
+
+    @classmethod
+    def _parse_worktree_entries(cls, output):
+        """Return a WorktreeEntry for each record in the bytes output of
+        ``git worktree list --porcelain -z``, skipping one with no absolute
+        path.
+
+        """
+        entries = []
+        for record in os.fsdecode(output).split("\0\0"):
+            fields = {}
+            for item in record.split("\0"):
+                key, _, value = item.partition(" ")
+                if key:
+                    fields[key] = value
+            path = fields.get("worktree", "")
+            if not os.path.isabs(path):
+                continue
+            head = fields.get("HEAD")
+            if head is not None and not head.strip("0"):
+                head = None
+            entries.append(
+                cls.WorktreeEntry(
+                    path=Path(path).resolve(),
+                    refname=fields.get("branch"),
+                    head=head,
+                    bare="bare" in fields,
+                    locked="locked" in fields,
+                    prunable="prunable" in fields,
+                )
+            )
+        return entries
+
+    def get_worktree_entries(self):
+        """Return a WorktreeEntry for each worktree of the repository, the main
+        worktree or bare repository first, as ``git worktree list`` orders
+        them. Raise GitProjectError if git fails and OSError if git cannot
+        run.
+
+        """
+        command = [
+            "git",
+            "--git-dir",
+            self._repo.path,
+            "worktree",
+            "list",
+            "--porcelain",
+            "-z",
+        ]
+        # An inherited GIT_COMMON_DIR would list another repository's
+        # worktrees despite --git-dir.
+        env = dict(os.environ)
+        for name in self._REPOSITORY_ENV:
+            env.pop(name, None)
+        proc = subprocess.run(
+            command, capture_output=True, check=False, env=env
+        )
+        if proc.returncode != 0:
+            stderr = proc.stderr.decode(errors="replace").strip()
+            raise GitProjectError(
+                f"{shlex.join(command)} exited with code "
+                f"{proc.returncode}: {stderr}"
+            )
+        return self._parse_worktree_entries(proc.stdout)
 
     def get_current_refname(self):
         """Get the refname of HEAD."""
