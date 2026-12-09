@@ -1972,6 +1972,155 @@ def test_git_get_remote_refnames(reset_directory, local_repository, tmp_path):
         git.get_remote_refnames("gone")
 
 
+@pytest.mark.parametrize("attach", [False, True])
+def test_git_run_git_status(reset_directory, local_repository, attach):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+
+    verify = ["rev-parse", "--verify", "-q"]
+    assert git.run_git([*verify, "master"], attach=attach) == 0
+    assert git.run_git([*verify, "nobranch"], attach=attach) == 1
+
+
+@pytest.mark.parametrize("attach", [False, True])
+def test_git_run_git_cwd(reset_directory, local_repository, tmp_path, attach):
+    os.chdir(local_repository.path)
+    other = pygit2.init_repository(str(tmp_path / "other"))
+    create_commit(other, "refs/heads/elsewhere", [], "elsewhere")
+    git = git_project.Git()
+
+    args = ["rev-parse", "--verify", "-q", "elsewhere"]
+    assert git.run_git(args, attach=attach) == 1
+    assert git.run_git(args, cwd=tmp_path / "other", attach=attach) == 0
+
+
+def test_git_run_git_attach_output(reset_directory, local_repository, capfd):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+
+    assert git.run_git(["rev-parse", "--abbrev-ref", "HEAD"]) == 0
+    assert capfd.readouterr().out == ""
+    assert git.run_git(["rev-parse", "--abbrev-ref", "HEAD"], attach=True) == 0
+    assert capfd.readouterr().out == "master\n"
+
+
+@pytest.mark.parametrize("attach", [False, True])
+def test_git_run_git_default_cwd(
+    reset_directory, local_repository, tmp_path, monkeypatch, attach
+):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+    monkeypatch.chdir(tmp_path)
+
+    args = ["rev-parse", "--verify", "-q", "master"]
+    assert git.run_git(args, attach=attach) == 0
+
+
+def test_git_run_git_default_cwd_bare(
+    reset_directory, remote_repository, tmp_path, monkeypatch
+):
+    os.chdir(remote_repository.path)
+    git = git_project.Git()
+    monkeypatch.chdir(tmp_path)
+
+    assert git.run_git(["rev-parse", "--verify", "-q", "master"]) == 0
+
+
+@pytest.mark.parametrize("attach", [False, True])
+def test_git_run_git_ignores_repository_env(
+    reset_directory, local_repository, tmp_path, monkeypatch, attach
+):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+    other = pygit2.init_repository(str(tmp_path / "other"))
+    create_commit(other, "refs/heads/elsewhere", [], "elsewhere")
+    monkeypatch.setenv("GIT_DIR", other.path)
+    monkeypatch.setenv("GIT_WORK_TREE", other.workdir)
+
+    verify = ["rev-parse", "--verify", "-q"]
+    assert git.run_git([*verify, "master"], attach=attach) == 0
+    assert git.run_git([*verify, "elsewhere"], attach=attach) == 1
+
+
+@pytest.mark.parametrize("attach", [False, True])
+def test_git_run_git_cannot_run(
+    reset_directory, local_repository, tmp_path, attach
+):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+
+    with pytest.raises(git_project.GitProjectError, match="cannot run git"):
+        git.run_git(["status"], cwd=tmp_path / "missing", attach=attach)
+
+
+def test_git_run_git_timeout(reset_directory, local_repository, tmp_path):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+    pidfile = tmp_path / "sleep.pid"
+    nap = f"alias.nap=!echo $$ > {pidfile}; exec sleep 30"
+
+    with pytest.raises(git_project.GitProjectError, match="timed out after 1"):
+        git.run_git(["-c", nap, "nap"], timeout=1)
+
+    assert_exits(int(pidfile.read_text()))
+
+
+def test_git_run_git_default_timeout(
+    reset_directory, local_repository, monkeypatch
+):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+    monkeypatch.setattr(git_project.Git, "LOCAL_TIMEOUT", 1)
+
+    with pytest.raises(git_project.GitProjectError, match="timed out after 1"):
+        git.run_git(["-c", "alias.nap=!exec sleep 30", "nap"])
+
+
+def test_git_run_git_attach_interrupt(
+    reset_directory, local_repository, monkeypatch
+):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+    real_wait = subprocess.Popen.wait
+    waits = []
+
+    def wait(self, *args, **kwargs):
+        waits.append(self.pid)
+        if len(waits) == 1:
+            raise KeyboardInterrupt
+        return real_wait(self, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", wait)
+
+    with pytest.raises(KeyboardInterrupt):
+        git.run_git(["rev-parse", "--verify", "-q", "master"], attach=True)
+
+    assert len(waits) == 2
+    assert waits[0] == waits[1]
+
+
+def test_git_run_git_no_repository(
+    reset_directory, local_repository, tmp_path
+):
+    os.chdir(tmp_path)
+    git = git_project.Git()
+
+    assert not git.has_repo()
+    with pytest.raises(git_project.GitProjectError, match="No git repository"):
+        git.run_git(["status"])
+
+    args = ["rev-parse", "--verify", "-q", "master"]
+    assert git.run_git(args, cwd=local_repository.path) == 0
+
+
+def test_git_run_git_attach_timeout(reset_directory, local_repository):
+    os.chdir(local_repository.path)
+    git = git_project.Git()
+
+    with pytest.raises(ValueError, match="attach takes no timeout"):
+        git.run_git(["status"], attach=True, timeout=1)
+
+
 def test_git_remote_branch_exists_timeout(
     reset_directory, local_repository, monkeypatch
 ):

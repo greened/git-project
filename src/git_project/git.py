@@ -1487,6 +1487,20 @@ class Git:
             for i in range(int(count))
         )
 
+    def _git_cli_env(self):
+        """Return the environment for a git CLI command, without the
+        variables that name a repository.
+
+        """
+        env = dict(os.environ)
+        # A command names its repository with --git-dir or its cwd. These
+        # variables would still point it at another one. The list is git's
+        # own from rev-parse --local-env-vars, less the -c config a parent
+        # git passes.
+        for name in self._REPOSITORY_ENV:
+            env.pop(name, None)
+        return env
+
     def _run_git_cli(self, command, timeout, cwd=None, capture_stderr=False):
         """Run the git CLI command, an argument list, and return the
         CompletedProcess. Raise OSError if git cannot run and
@@ -1497,13 +1511,12 @@ class Git:
         # Fail rather than prompt for credentials. An empty GIT_ASKPASS
         # stops git from running an askpass program, and a new session has
         # no terminal for ssh to prompt on.
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="")
-        env["SSH_ASKPASS_REQUIRE"] = "never"
-        # Each command names its repository with --git-dir. These variables
-        # would still point it at another one. The list is git's own from
-        # rev-parse --local-env-vars, less the -c config a parent git passes.
-        for name in self._REPOSITORY_ENV:
-            env.pop(name, None)
+        env = self._git_cli_env()
+        env.update(
+            GIT_TERMINAL_PROMPT="0",
+            GIT_ASKPASS="",
+            SSH_ASKPASS_REQUIRE="never",
+        )
         proc = subprocess.Popen(
             command,
             cwd=cwd,
@@ -1596,6 +1609,50 @@ class Git:
             return self._run_git_cli(command, self.REMOTE_TIMEOUT, cwd=cwd)
         except (OSError, subprocess.TimeoutExpired):
             return None
+
+    def run_git(self, args, cwd=None, attach=False, timeout=None):
+        """Run the git CLI with args, an argument list, in cwd and return its
+        exit status, or the negative signal number if a signal killed git.
+        git finds its repository from cwd, which defaults to the top of this
+        repository's work tree, or its git dir if bare. With attach, git
+        uses the terminal for input and output and may prompt, and there is
+        no time limit. Otherwise git's output is discarded, it fails rather
+        than prompt, and it is stopped after timeout seconds, LOCAL_TIMEOUT
+        by default. Ctrl-C
+        raises KeyboardInterrupt: with attach once git exits, otherwise
+        after stopping git. Raise ValueError if attach is given a timeout,
+        and GitProjectError if git cannot run or times out, or if cwd is
+        None and this Git has no repository.
+
+        """
+        if attach and timeout is not None:
+            raise ValueError("run_git: attach takes no timeout")
+        command = ["git", *args]
+        if cwd is None:
+            cwd = self._repo.workdir or self._repo.path
+        if attach:
+            # Keep our buffered output ahead of git's.
+            sys.stdout.flush()
+            sys.stderr.flush()
+        try:
+            if not attach:
+                if timeout is None:
+                    timeout = self.LOCAL_TIMEOUT
+                return self._run_git_cli(command, timeout, cwd=cwd).returncode
+            proc = subprocess.Popen(command, cwd=cwd, env=self._git_cli_env())
+        except subprocess.TimeoutExpired:
+            raise GitProjectError(
+                f"git timed out after {timeout} seconds"
+            ) from None
+        except OSError:
+            raise GitProjectError("cannot run git") from None
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            # Ctrl-C reached git too. Let it clean up before passing the
+            # interrupt on.
+            proc.wait()
+            raise
 
     def remote_branch_exists(self, branch_name, remote):
         """Return whether the given branch exists on the given remote. Raise
