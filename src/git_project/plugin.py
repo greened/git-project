@@ -156,7 +156,8 @@ help plugin in git-project-core-plugins shows it for
 ``git <project> help <command>``.
 
 For a failure the user can act on, raise GitProjectError. git-project
-prints its message and exits with a failure status.
+prints its message and exits with its status, 255 unless the plugin passes
+``status``.
 
 Testing
 =======

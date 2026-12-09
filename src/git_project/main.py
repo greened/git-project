@@ -46,7 +46,7 @@ does the work, in this order:
 main exits with that value when it is an int, and with 0 otherwise. A
 negative value -N, from a command killed by signal N, makes main die of
 signal N, or exit with 128+N if the signal does not stop it. A
-GitProjectError prints its message and exits with a failure status. See
+GitProjectError prints its message and exits with the error's status. See
 git_project.plugin for what a plugin does at each step.
 
 """
@@ -123,4 +123,4 @@ def main(args=None):
         raise SystemExit(rc if isinstance(rc, int) else 0)
     except git_project.GitProjectError as exception:
         print(f"{exception.message}")
-        raise SystemExit(-1) from None
+        raise SystemExit(exception.status) from None

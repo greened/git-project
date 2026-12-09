@@ -29,14 +29,26 @@ class GitProjectError(Exception):
     """An error to report to the user.
 
     Raise it from a command for a failure the user can act on. git-project
-    prints message, which puts the program name in front, and exits with a
-    failure status. See git_project.main.
+    prints message, which puts the program name in front, and exits with
+    status, an int from 1 to 255. Any other status raises ValueError, since 0
+    reads as success and the shell wraps the rest. See git_project.main.
 
     """
 
-    def __init__(self, message):
+    def __init__(self, message, status=255):
+        # bool is an int, but True would read as status 1 by accident.
+        if (
+            not isinstance(status, int)
+            or isinstance(status, bool)
+            or not 1 <= status <= 255
+        ):
+            raise ValueError(
+                f"GitProjectError status must be an int from 1 to 255, not"
+                f" {status!r}"
+            )
         super().__init__(message)
         self._message = message
+        self.status = status
 
     @property
     def message(self):

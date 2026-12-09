@@ -161,3 +161,43 @@ def test_main_exits_128_plus_n_for_an_uncatchable_signal():
     )
     assert b"Traceback" not in proc.stderr
     assert proc.returncode == 128 + signal.SIGKILL
+
+
+def _run_main_raising(error):
+    # Stand in for a command func that raises error.
+    code = (
+        "import git_project\n"
+        "import git_project.main as m\n"
+        "def fail(args=None):\n"
+        f"    raise {error}\n"
+        "m.main_impl = fail\n"
+        "m.main()\n"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+
+def test_main_exits_255_for_a_git_project_error():
+    proc = _run_main_raising("git_project.GitProjectError('broken')")
+    assert b"Traceback" not in proc.stderr
+    assert proc.returncode == 255
+    assert proc.stdout.decode().endswith(": broken\n")
+
+
+def test_main_exits_with_the_git_project_error_status():
+    proc = _run_main_raising(
+        "git_project.GitProjectError('conflict', status=3)"
+    )
+    assert b"Traceback" not in proc.stderr
+    assert proc.returncode == 3
+    assert proc.stdout.decode().endswith(": conflict\n")
+
+
+@pytest.mark.parametrize("status", [0, 256, -1, True, "2", 2.0])
+def test_git_project_error_rejects_a_bad_status(status):
+    with pytest.raises(ValueError, match="status must be an int"):
+        git_project.GitProjectError("broken", status)
