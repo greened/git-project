@@ -625,6 +625,86 @@ class Git:
         # Plain git writes a path relative to the worktree's gitdir.
         return str((worktree_gitdir / commondir).resolve())
 
+    # Entries git leaves in a worktree's own gitdir while an operation is
+    # under way there. git keeps each per worktree, never shared through the
+    # common dir.
+    OPERATIONS = (
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_LOG",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    )
+
+    @staticmethod
+    def _common_dir_of(gitdir):
+        """Return the resolved common dir of the repository whose gitdir is
+        gitdir."""
+        gitdir = Path(gitdir)
+        try:
+            commondir = (gitdir / "commondir").read_text().strip()
+        except FileNotFoundError:
+            return gitdir.resolve()
+        return (gitdir / commondir).resolve()
+
+    def _worktree_gitdir(self, worktree):
+        """Return the gitdir of the worktree that holds the path worktree.
+        Raise GitProjectError if no repository holds it, or if the
+        repository that does is not this one.
+
+        """
+        try:
+            gitdir = Path(pygit2.Repository(str(worktree)).path)
+        except pygit2.GitError as error:
+            raise GitProjectError(
+                f"{worktree} is not in a git repository: {error}"
+            ) from error
+        common_dir = self._common_dir_of(self._repo.path)
+        if self._common_dir_of(gitdir) != common_dir:
+            raise GitProjectError(
+                f"{worktree} is not in the repository at {common_dir}"
+            )
+        return gitdir
+
+    def get_operations_in_progress(self, worktree):
+        """Return the entries of OPERATIONS present in the gitdir of the
+        worktree that holds the path worktree, in the order OPERATIONS
+        lists them. An empty list means no operation is under way there.
+        rebase-apply also marks a git am, which git distinguishes by
+        writing rebase-apply/applying for am and rebase-apply/rebasing for
+        a rebase. A bare repository path is accepted and returns an empty
+        list. Raise GitProjectError if no repository holds worktree, or if
+        the repository that does is not this one.
+
+        """
+        gitdir = self._worktree_gitdir(worktree)
+        return [
+            name for name in self.OPERATIONS if os.path.lexists(gitdir / name)
+        ]
+
+    def get_rebase_head_name(self, worktree):
+        """Return the refname a rebase under way in the worktree that holds
+        the path worktree is rebasing, or "detached HEAD" if it started
+        from one. Return None if no rebase is under way there or git has
+        not recorded the name. A bare repository path is accepted and
+        returns None. Raise GitProjectError if no repository holds
+        worktree, or if the repository that does is not this one.
+
+        """
+        gitdir = self._worktree_gitdir(worktree)
+        for name in ("rebase-merge", "rebase-apply"):
+            try:
+                text = (gitdir / name / "head-name").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            except OSError:
+                continue
+            if text.strip():
+                return text.strip()
+        return None
+
     def _worktree_paths(self):
         """Yield the name and resolved path of each worktree, skipping a
         broken one."""

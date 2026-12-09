@@ -23,6 +23,7 @@
 
 import itertools
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -2437,6 +2438,221 @@ def test_git_get_git_common_dir_plain_git_worktree(reset_directory, git):
     git = git_project.Git()
 
     assert Path(git.get_git_common_dir()) == common_dir
+
+
+def commit_conflict(repo, branch, text):
+    """Commit conflict.txt holding text on a new branch off HEAD."""
+    head = repo.head.peel(pygit2.Commit)
+    builder = repo.TreeBuilder(head.tree)
+    builder.insert(
+        "conflict.txt", repo.create_blob(f"{text}\n"), pygit2.GIT_FILEMODE_BLOB
+    )
+    author = pygit2.Signature("Alice Author", "alice@authors.tld")
+    repo.create_commit(
+        f"refs/heads/{branch}",
+        author,
+        author,
+        f"Say {text}",
+        builder.write(),
+        [head.id],
+    )
+
+
+def run_conflicting(path, *args):
+    """Run git with args in path, expecting it to stop on a conflict."""
+    identity = ["-c", "user.name=Alice", "-c", "user.email=alice@authors.tld"]
+    proc = subprocess.run(
+        ["git", "-C", str(path), *identity, *args],
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode != 0, (
+        f"expected git {' '.join(args)} to stop on a conflict, but it"
+        f" succeeded:\n{proc.stdout.decode()}{proc.stderr.decode()}"
+    )
+
+
+def test_git_get_operations_in_progress_none(reset_directory, git):
+    work = Path(git._repo.workdir)
+    assert git.get_operations_in_progress(work) == []
+    assert git.get_rebase_head_name(work) is None
+
+
+@pytest.mark.parametrize(
+    "branch, args, expected",
+    [
+        ("ours", ["merge", "theirs"], ["MERGE_HEAD"]),
+        ("ours", ["cherry-pick", "theirs"], ["CHERRY_PICK_HEAD"]),
+        (
+            "ours",
+            ["cherry-pick", "theirs", "other"],
+            ["CHERRY_PICK_HEAD", "sequencer"],
+        ),
+        ("stacked", ["revert", "theirs"], ["REVERT_HEAD"]),
+    ],
+    ids=["merge", "cherry-pick", "cherry-pick-sequence", "revert"],
+)
+def test_git_get_operations_in_progress_conflict(
+    reset_directory, git, branch, args, expected
+):
+    work = Path(git._repo.workdir)
+    commit_conflict(git._repo, "ours", "ours")
+    commit_conflict(git._repo, "theirs", "theirs")
+    commit_conflict(git._repo, "other", "other")
+    git.checkout("theirs")
+    # Reverting theirs here conflicts with this commit's own change.
+    commit_conflict(git._repo, "stacked", "stacked")
+    git.checkout(branch)
+
+    run_conflicting(work, *args)
+
+    assert git.get_operations_in_progress(work) == expected
+    assert git.get_rebase_head_name(work) is None
+
+
+def test_git_get_operations_in_progress_bisect(reset_directory, git):
+    work = Path(git._repo.workdir)
+
+    subprocess.run(
+        ["git", "-C", str(work), "bisect", "start"],
+        capture_output=True,
+        check=True,
+    )
+
+    assert git.get_operations_in_progress(work) == ["BISECT_LOG"]
+    assert git.get_rebase_head_name(work) is None
+
+
+@pytest.mark.parametrize(
+    "detached, head_name",
+    [(False, "refs/heads/topic"), (True, "detached HEAD")],
+    ids=["branch", "detached"],
+)
+@pytest.mark.parametrize(
+    "backend, operation",
+    [("--merge", "rebase-merge"), ("--apply", "rebase-apply")],
+)
+def test_git_get_operations_in_progress_rebase(
+    reset_directory, git, backend, operation, detached, head_name
+):
+    work = Path(git._repo.workdir)
+    commit_conflict(git._repo, "topic", "topic")
+    commit_conflict(git._repo, "base", "base")
+    git.checkout("topic")
+    if detached:
+        git.detach_head()
+
+    run_conflicting(work, "rebase", backend, "base")
+
+    assert git.get_operations_in_progress(work) == [operation]
+    assert git.get_rebase_head_name(work) == head_name
+
+
+def test_git_get_operations_in_progress_am(reset_directory, git, tmp_path):
+    work = Path(git._repo.workdir)
+    commit_conflict(git._repo, "topic", "topic")
+    commit_conflict(git._repo, "base", "base")
+    patch = tmp_path / "topic.patch"
+    proc = subprocess.run(
+        ["git", "-C", str(work), "format-patch", "-1", "topic", "--stdout"],
+        capture_output=True,
+        check=True,
+    )
+    patch.write_bytes(proc.stdout)
+    git.checkout("base")
+
+    run_conflicting(work, "am", str(patch))
+
+    assert git.get_operations_in_progress(work) == ["rebase-apply"]
+    assert git.get_rebase_head_name(work) is None
+
+
+def test_git_get_operations_in_progress_subdirectory(reset_directory, git):
+    work = Path(git._repo.workdir)
+    subdir = work / "sub"
+    subdir.mkdir()
+    commit_conflict(git._repo, "topic", "topic")
+    commit_conflict(git._repo, "base", "base")
+    git.checkout("topic")
+
+    run_conflicting(work, "rebase", "base")
+
+    assert git.get_operations_in_progress(subdir) == ["rebase-merge"]
+    assert git.get_rebase_head_name(subdir) == "refs/heads/topic"
+
+
+def test_git_get_rebase_head_name_empty(reset_directory, git):
+    work = Path(git._repo.workdir)
+    rebase_dir = Path(git._repo.path) / "rebase-merge"
+    rebase_dir.mkdir()
+    (rebase_dir / "head-name").write_text("\n")
+
+    assert git.get_rebase_head_name(work) is None
+
+
+def test_git_get_operations_in_progress_other_worktree(reset_directory, git):
+    work = Path(git._repo.workdir)
+    commit_conflict(git._repo, "ours", "ours")
+    commit_conflict(git._repo, "theirs", "theirs")
+    linked = work.parent / "linked"
+    git.add_worktree("linked", str(linked), "ours")
+
+    run_conflicting(linked, "merge", "theirs")
+
+    assert git.get_operations_in_progress(linked) == ["MERGE_HEAD"]
+    assert git.get_operations_in_progress(work) == []
+
+    # A Git opened in the linked worktree still accepts both.
+    os.chdir(linked)
+    from_linked = git_project.Git()
+    assert from_linked.get_operations_in_progress(linked) == ["MERGE_HEAD"]
+    assert from_linked.get_operations_in_progress(work) == []
+
+    subprocess.run(
+        ["git", "-C", str(linked), "merge", "--abort"],
+        capture_output=True,
+        check=True,
+    )
+    run_conflicting(linked, "rebase", "theirs")
+
+    assert git.get_rebase_head_name(linked) == "refs/heads/ours"
+    assert git.get_rebase_head_name(work) is None
+
+
+def test_git_get_operations_in_progress_not_a_repository(
+    reset_directory, tmp_path_factory, git
+):
+    path = tmp_path_factory.mktemp("no-repo-operations")
+
+    with pytest.raises(
+        git_project.GitProjectError,
+        match=re.escape(f"{path} is not in a git repository: "),
+    ):
+        git.get_operations_in_progress(path)
+
+
+def test_git_get_operations_in_progress_unrelated_repository(
+    reset_directory, tmp_path_factory, git
+):
+    path = tmp_path_factory.mktemp("unrelated-operations")
+    pygit2.init_repository(str(path))
+    (Path(path) / ".git" / "MERGE_HEAD").write_text("\n")
+
+    with pytest.raises(
+        git_project.GitProjectError, match="is not in the repository at"
+    ):
+        git.get_operations_in_progress(path)
+    with pytest.raises(
+        git_project.GitProjectError, match="is not in the repository at"
+    ):
+        git.get_rebase_head_name(path)
+
+
+def test_git_get_operations_in_progress_bare(reset_directory, bare_git):
+    path = Path(bare_git._repo.path)
+
+    assert bare_git.get_operations_in_progress(path) == []
+    assert bare_git.get_rebase_head_name(path) is None
 
 
 def test_git_worktree_subdir(reset_directory, local_repository):

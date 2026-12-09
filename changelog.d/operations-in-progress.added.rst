@@ -1,0 +1,1 @@
+``Git.get_operations_in_progress`` returns the merge, cherry-pick, revert, bisect, rebase, am or sequencer entries in a worktree's own gitdir, and ``Git.get_rebase_head_name`` returns the ref a rebase there is rebasing, or detached HEAD.
