@@ -31,6 +31,24 @@ ChangeLog
 `Unreleased`_
 -------------
 
+`0.1.6`_ - 2026-12-09
+---------------------
+Added
+.....
+- ``GitProjectError`` takes a ``status``, from 1 to 255, that git-project exits with in place of 255.
+- ``Git.fork_point`` returns where a branch forked from a target as ``git merge-base --fork-point`` finds it, or None when the target's reflog does not hold it, and raises ``GitProjectError`` if git fails.
+- ``Git.get_worktree_entries`` lists each worktree with its path, branch and HEAD and whether it is bare, locked or prunable. The main worktree or bare repository comes first.
+- ``Git.get_operations_in_progress`` returns the merge, cherry-pick, revert, bisect, rebase, am or sequencer entries in a worktree's own gitdir, and ``Git.get_rebase_head_name`` returns the ref a rebase there is rebasing, or detached HEAD.
+- ``Git.run_git`` runs the git CLI in a directory, optionally with the terminal attached. It returns git's exit status, and raises ``GitProjectError`` if git cannot run or times out.
+
+Changed
+.......
+- git-project now needs git 2.24 or later.
+
+Fixed
+.....
+- ``Git()`` and ``Git.reinit`` now raise ``GitProjectError`` for a repository libgit2 cannot open, such as one with reftable refs. A command run in one died with a ``GitError`` traceback before.
+
 `0.1.5`_ - 2026-12-01
 ---------------------
 Added
@@ -352,7 +370,8 @@ Fixed
   ``git_project``. No declared environment supplied Sphinx either, so a
   ``docs`` environment with Sphinx is now declared.
 
-.. _Unreleased: https://github.com/greened/git-project/compare/v0.1.5...HEAD
+.. _Unreleased: https://github.com/greened/git-project/compare/v0.1.6...HEAD
+.. _0.1.6: https://github.com/greened/git-project/compare/v0.1.5...v0.1.6
 .. _0.1.5: https://github.com/greened/git-project/compare/v0.1.4...v0.1.5
 .. _0.1.4: https://github.com/greened/git-project/compare/v0.1.3...v0.1.4
 .. _0.1.3: https://github.com/greened/git-project/compare/v0.1.2...v0.1.3

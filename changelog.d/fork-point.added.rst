@@ -1,1 +1,0 @@
-``Git.fork_point`` returns where a branch forked from a target as ``git merge-base --fork-point`` finds it, or None when the target's reflog does not hold it, and raises ``GitProjectError`` if git fails.
